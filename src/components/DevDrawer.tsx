@@ -22,12 +22,14 @@ import {
   ActiveHex,
   EngineSnapshot,
   GameMode,
+  PacingMode,
 } from '../game/cthulhuEngine';
 
 interface DevDrawerProps {
   open: boolean;
   onToggle: () => void;
   snapshot: EngineSnapshot;
+  onTogglePacing: () => void;
   onAdvanceStage: () => void;
   onFastForwardHours: () => void;
   onShakeDevice: () => void;
@@ -56,6 +58,7 @@ export const DevDrawer: React.FC<DevDrawerProps> = ({
   open,
   onToggle,
   snapshot,
+  onTogglePacing,
   onAdvanceStage,
   onFastForwardHours,
   onShakeDevice,
@@ -118,6 +121,17 @@ export const DevDrawer: React.FC<DevDrawerProps> = ({
         <div className="px-4 pb-4 pt-3 border-t border-[#192223] space-y-4">
           {/* Tamagotchi Care & Hardware Simulation Controls */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={onTogglePacing}
+              className="flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-[#d8d0f0] bg-[#191529] hover:bg-[#231d38] border border-[#342954] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FastForward className="w-3.5 h-3.5 text-[#a78bfa]" />
+              <span>
+                {snapshot.pacingMode === PacingMode.TEST_FAST ? 'Mode: Test Fast' : 'Mode: Real-Time'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={onAdvanceStage}

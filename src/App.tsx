@@ -140,26 +140,69 @@ export default function App() {
     let rafId = 0;
     let lastTime = performance.now();
     let lastSnapshotTime = lastTime;
+    let wasScreenOff = engineRef.current?.isScreenOff() ?? false;
+    let screenOffSince = lastTime;
 
     const loop = (now: number) => {
       const dt = now - lastTime;
       lastTime = now;
       const engine = engineRef.current;
       if (engine) {
-        engine.tick(dt, getLocalWallClockMinutes());
-        shellRef.current?.drawFrame(
-          engine.framebuffer,
-          engine.displayContrast,
-          engine.displayInverted,
-          engine.displayFlashWhite,
-        );
-        const persistRequested = engine.consumePersistRequest();
-        if (persistRequested) {
-          persistPet(engine);
-        }
-        if (persistRequested || now - lastSnapshotTime >= 200) {
-          lastSnapshotTime = now;
-          setSnapshot(engine.getSnapshot());
+        const screenOffNow = engine.isScreenOff();
+
+        if (screenOffNow) {
+          if (!wasScreenOff) {
+            wasScreenOff = true;
+            screenOffSince = now;
+            shellRef.current?.drawFrame(
+              engine.framebuffer,
+              0,
+              engine.displayInverted,
+              false,
+            );
+            if (engine.consumePersistRequest()) {
+              persistPet(engine);
+            }
+            lastSnapshotTime = now;
+            setSnapshot(engine.getSnapshot());
+          }
+        } else {
+          const wallClock = getLocalWallClockMinutes();
+          if (wasScreenOff) {
+            wasScreenOff = false;
+            const offElapsedMs = Math.max(0, now - screenOffSince);
+            engine.catchUp(offElapsedMs, wallClock);
+            engine.tick(0, wallClock);
+          } else {
+            engine.tick(dt, wallClock);
+          }
+
+          if (engine.isScreenOff()) {
+            wasScreenOff = true;
+            screenOffSince = now;
+            shellRef.current?.drawFrame(
+              engine.framebuffer,
+              0,
+              engine.displayInverted,
+              false,
+            );
+          } else {
+            shellRef.current?.drawFrame(
+              engine.framebuffer,
+              engine.displayContrast,
+              engine.displayInverted,
+              engine.displayFlashWhite,
+            );
+          }
+
+          const persistRequested = engine.consumePersistRequest();
+          if (persistRequested) {
+            persistPet(engine);
+          }
+          if (persistRequested || now - lastSnapshotTime >= 200) {
+            lastSnapshotTime = now;
+            setSnapshot(engine.getSnapshot());
+          }
         }
       }
       rafId = requestAnimationFrame(loop);
@@ -171,17 +214,22 @@ export default function App() {
 
   // Local RTC persistence (mirrors ESP32 NVS flash save/restore)
   useEffect(() => {
-    const saveTimer = window.setInterval(() => {
-      persistPet(engineRef.current);
-    }, 4500);
+    const persistIfAwake = () => {
+      const engine = engineRef.current;
+      if (engine && !engine.isScreenOff()) {
+        persistPet(engine);
+      }
+    };
+
+    const saveTimer = window.setInterval(persistIfAwake, 4500);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        persistPet(engineRef.current);
+        persistIfAwake();
       }
     };
     const handleBeforeUnload = () => {
-      persistPet(engineRef.current);
+      persistIfAwake();
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
@@ -190,7 +238,7 @@ export default function App() {
       window.clearInterval(saveTimer);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      persistPet(engineRef.current);
+      persistIfAwake();
     };
   }, []);
 
@@ -375,6 +423,18 @@ export default function App() {
             open={devOpen}
             onToggle={() => setDevOpen((o) => !o)}
             snapshot={snapshot}
+            onTogglePacing={() => {
+              audioRef.current?.unlock();
+              const engine = engineRef.current;
+              if (!engine) return;
+              const nextMode =
+                snapshot.pacingMode === PacingMode.TEST_FAST
+                  ? PacingMode.REALTIME
+                  : PacingMode.TEST_FAST;
+              engine.setPacingMode(nextMode, getLocalWallClockMinutes());
+              persistPet(engine);
+              setSnapshot(engine.getSnapshot());
+            }}
             onAdvanceStage={() => {
               audioRef.current?.unlock();
               engineRef.current?.debugAdvanceStage();

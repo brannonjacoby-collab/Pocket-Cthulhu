@@ -95,6 +95,14 @@ export const AMOLED_CENTER = 116;
 export const AMOLED_RADIUS = 116;
 const AMOLED_RADIUS_SQ = 116.5 * 116.5;
 
+export const SCREEN_IDLE_TIMEOUT_MS = 30_000;
+export const ALWAYS_ON = false;
+
+export enum ScreenState {
+  ON = 0,
+  OFF = 1,
+}
+
 export enum ButtonId {
   A = 0, // Cycle / Turn Left
   B = 1, // Confirm / Fire
@@ -335,6 +343,10 @@ interface PacingConfig {
   elderToAscendMs: number;
   hungerDrainPerSec: number;
   sanityDrainBasePerSec: number;
+  hungerEmptySanityDrainPerSec: number;
+  ectoSanityDrainPerSec: number;
+  blightSanityDrainPerSec: number;
+  lightsOnNightSanityDrainPerSec: number;
   wasteIntervalMs: number;
   dayLengthMs: number;
   nightLengthMs: number;
@@ -355,6 +367,10 @@ const PACING_PROFILES: Record<PacingMode, PacingConfig> = {
     elderToAscendMs: 300_000,
     hungerDrainPerSec: 0.42,      // ~4 min full-to-empty
     sanityDrainBasePerSec: 0.12,  // gentle passive drift
+    hungerEmptySanityDrainPerSec: 0.75,
+    ectoSanityDrainPerSec: 0.22,
+    blightSanityDrainPerSec: 0.65,
+    lightsOnNightSanityDrainPerSec: 0.45,
     wasteIntervalMs: 42_000,
     dayLengthMs: 105_000,
     nightLengthMs: 45_000,
@@ -368,12 +384,16 @@ const PACING_PROFILES: Record<PacingMode, PacingConfig> = {
     teenMs: 24 * 60 * 60_000,     // 24 hours
     adultToElderMs: 48 * 60 * 60_000, // 48 hours
     elderToAscendMs: 24 * 60 * 60_000,// 24 hours
-    hungerDrainPerSec: 100 / (4 * 3600),  // 1 icon (25%) per 60m awake
-    sanityDrainBasePerSec: 100 / (12 * 3600), // ~8.3%/hr awake drift
-    wasteIntervalMs: 2.5 * 3600_000,      // every 2.5h awake
+    hungerDrainPerSec: 100 / (16 * 3600),
+    sanityDrainBasePerSec: 100 / (40 * 3600),
+    hungerEmptySanityDrainPerSec: 100 / (20 * 3600),
+    ectoSanityDrainPerSec: 1.5 / 3600,
+    blightSanityDrainPerSec: 4 / 3600,
+    lightsOnNightSanityDrainPerSec: 6 / 3600,
+    wasteIntervalMs: 5 * 3600_000,
     dayLengthMs: 14 * 3600_000,           // 07:00 - 20:59
     nightLengthMs: 10 * 3600_000,         // 21:00 - 06:59
-    careMissIntervalMs: 15 * 60_000,      // 15 min grace window
+    careMissIntervalMs: 60 * 60_000,
   },
 };
 
@@ -538,6 +558,9 @@ export class CthulhuEngine {
 
   // UI & State Machine
   private mode: GameMode = GameMode.BOOTING;
+  private screenState: ScreenState = ScreenState.ON;
+  private screenIdleMs = 0;
+  private alwaysOn: boolean = ALWAYS_ON;
   private elapsedMs = 0;
   private idleMs = 0;
   private menuIndex = 0;
@@ -790,6 +813,8 @@ export class CthulhuEngine {
     this.hasInProgressPet =
       data.hasInProgressPet !== undefined ? Boolean(data.hasInProgressPet) : true;
     this.poweredOff = Boolean(data.poweredOff);
+    this.screenState = ScreenState.ON;
+    this.screenIdleMs = 0;
 
     if (nowWallClockMinutes !== undefined) {
       this.wallClockMinutes = this.normalizeWallClock(nowWallClockMinutes);
@@ -946,14 +971,102 @@ export class CthulhuEngine {
   // --------------------------------------------------------------------------
   // PHYSICAL BUTTON & TOUCH INPUT API
   // --------------------------------------------------------------------------
+  public isScreenOff(): boolean {
+    return this.screenState === ScreenState.OFF;
+  }
+
+  public setAlwaysOn(enabled: boolean): void {
+    this.alwaysOn = enabled;
+    if (enabled && this.screenState === ScreenState.OFF) {
+      this.wakeScreen();
+    }
+  }
+
+  public wakeScreen(): void {
+    this.screenIdleMs = 0;
+    if (this.screenState === ScreenState.OFF) {
+      this.screenState = ScreenState.ON;
+      if (this.mode !== GameMode.POWERED_OFF && this.mode !== GameMode.POWERING_OFF) {
+        this.displayContrast = 1.0;
+        this.render();
+      }
+    }
+  }
+
+  public needsAttention(): boolean {
+    if (
+      this.mode === GameMode.POWERED_OFF ||
+      this.mode === GameMode.POWERING_OFF ||
+      !this.hasInProgressPet ||
+      this.stage === LifeStage.EGG
+    ) {
+      return false;
+    }
+    const cfg = PACING_PROFILES[this.pacingMode];
+    const hungerLow = this.hunger <= 25;
+    const careMissNear = this.neglectAccumMs >= cfg.careMissIntervalMs * 0.5;
+    const wasteOrBlight = this.ectoplasmCount > 0 || this.blightLevel > 0;
+    const sanityLow = this.sanity < 30;
+    return hungerLow || careMissNear || wasteOrBlight || sanityLow;
+  }
+
+  private canScreenSleepInCurrentMode(): boolean {
+    if (this.alwaysOn) return false;
+    switch (this.mode) {
+      case GameMode.BOOTING:
+      case GameMode.INTRO_SPLASH:
+      case GameMode.JUMPSCARE:
+      case GameMode.EYE_TAKEOVER:
+      case GameMode.DOOM_TOME:
+      case GameMode.POWERED_OFF:
+      case GameMode.POWERING_OFF:
+        return false;
+      default:
+        return true;
+    }
+  }
+
+  private sleepScreen(): void {
+    if (this.screenState === ScreenState.OFF) return;
+    this.screenState = ScreenState.OFF;
+    this.displayContrast = 0;
+    this.touchActive = false;
+    this.touchStartedInDoomViewport = false;
+    this.persistRequested = true;
+  }
+
+  private updateScreenSleep(dtMs: number): void {
+    if (!this.canScreenSleepInCurrentMode()) {
+      this.screenIdleMs = 0;
+      return;
+    }
+    if (this.screenState === ScreenState.ON) {
+      this.screenIdleMs += dtMs;
+      if (this.screenIdleMs >= SCREEN_IDLE_TIMEOUT_MS) {
+        this.sleepScreen();
+      }
+    }
+  }
+
   public setButtonState(physicalBtn: ButtonId, isDown: boolean): void {
     const prevPhysical = this.physicalHeld[physicalBtn];
     this.physicalHeld[physicalBtn] = isDown;
     const logicalBtn = this.mapLogicalButton(physicalBtn);
 
     if (isDown && !prevPhysical) {
+      if (
+        this.mode !== GameMode.POWERED_OFF &&
+        this.mode !== GameMode.POWERING_OFF &&
+        this.mode !== GameMode.BOOTING &&
+        this.screenState === ScreenState.OFF
+      ) {
+        // Wake press is consumed and does not trigger a game action
+        this.wakeScreen();
+        return;
+      }
       this.justPressed[logicalBtn] = true;
       this.idleMs = 0;
+      this.screenIdleMs = 0;
     }
     this.logicalHeld[logicalBtn] = isDown;
     if (!isDown) this.logicalHeld[physicalBtn] = false;
@@ -993,7 +1106,14 @@ export class CthulhuEngine {
       return;
     }
 
+    if (this.screenState === ScreenState.OFF) {
+      // Wake touch is consumed and does not trigger a game action
+      this.wakeScreen();
+      return;
+    }
+
     this.idleMs = 0;
+    this.screenIdleMs = 0;
     this.touchActive = true;
     this.touchStartX = x;
     this.touchStartY = y;
@@ -1076,6 +1196,7 @@ export class CthulhuEngine {
   public onTouchMove(x: number, y: number): void {
     if (!this.touchActive) return;
     this.idleMs = 0;
+    this.screenIdleMs = 0;
 
     const moveDist = Math.hypot(x - this.touchLastX, y - this.touchLastY);
     this.touchLastX = x;
@@ -1095,6 +1216,7 @@ export class CthulhuEngine {
 
   public onTouchUp(x: number, _y: number): void {
     if (!this.touchActive) return;
+    this.screenIdleMs = 0;
     const wasDoomViewport = this.touchStartedInDoomViewport;
     const movedDist = this.touchMovedDist;
     const tapDurationMs = this.elapsedMs - this.touchDownTimeMs;
@@ -1259,14 +1381,23 @@ export class CthulhuEngine {
     if (
       this.mode === GameMode.POWERED_OFF ||
       this.mode === GameMode.POWERING_OFF ||
-      this.mode === GameMode.BOOTING ||
-      this.mode === GameMode.INTRO_SPLASH ||
-      this.mode === GameMode.START_SCREEN
+      this.mode === GameMode.BOOTING
     ) {
       return;
     }
 
+    if (this.screenState === ScreenState.OFF) {
+      // Wake shake is consumed and does not trigger a game action
+      this.wakeScreen();
+      return;
+    }
+
+    if (this.mode === GameMode.INTRO_SPLASH || this.mode === GameMode.START_SCREEN) {
+      return;
+    }
+
     this.idleMs = 0;
+    this.screenIdleMs = 0;
     this.shakeFeedbackMs = 340;
     this.audio.playSound(SoundId.IMU_SHAKE);
 
@@ -1615,6 +1746,8 @@ export class CthulhuEngine {
       }
 
       this.poweredOff = false;
+      this.screenState = ScreenState.ON;
+      this.screenIdleMs = 0;
       this.offScreenPeekMode = 'NONE';
       this.offScreenPeekMs = 0;
       this.bootTimerMs = 0;
@@ -1637,6 +1770,8 @@ export class CthulhuEngine {
     this.shutdownReason = reason;
     this.shutdownTimerMs = 0;
     this.poweredOff = true;
+    this.screenState = ScreenState.ON;
+    this.screenIdleMs = 0;
     this.touchActive = false;
     this.touchStartedInDoomViewport = false;
     this.vibrateIntensity = 0;
@@ -1810,6 +1945,51 @@ export class CthulhuEngine {
   }
 
   public tick(rawDtMs: number, wallClockMinutes?: number): void {
+    this.stepTick(rawDtMs, wallClockMinutes, true);
+  }
+
+  public catchUp(elapsedMs: number, wallClockMinutes?: number): void {
+    if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) {
+      if (wallClockMinutes !== undefined) {
+        this.wallClockMinutes = this.normalizeWallClock(wallClockMinutes);
+      }
+      return;
+    }
+
+    const totalMs = elapsedMs;
+    const startWallClock =
+      wallClockMinutes !== undefined
+        ? this.normalizeWallClock(wallClockMinutes - Math.floor(totalMs / 60_000))
+        : this.wallClockMinutes;
+
+    let progressedMs = 0;
+    let remainingMs = totalMs;
+    while (remainingMs > 0) {
+      const stepMs = Math.min(100, remainingMs);
+      remainingMs -= stepMs;
+      progressedMs += stepMs;
+      const stepWallClock = this.normalizeWallClock(
+        startWallClock + Math.floor(progressedMs / 60_000),
+      );
+      this.stepTick(stepMs, stepWallClock, false);
+    }
+  }
+
+  private finishTickStep(dtMs: number, shouldRender: boolean): void {
+    if (shouldRender) {
+      this.updateScreenSleep(dtMs);
+    }
+    this.clearJustPressed();
+    if (this.screenState === ScreenState.OFF) {
+      this.displayContrast = 0;
+      return;
+    }
+    if (shouldRender) {
+      this.render();
+    }
+  }
+
+  private stepTick(rawDtMs: number, wallClockMinutes: number | undefined, shouldRender: boolean): void {
     const dtMs = Math.min(100, Math.max(0, rawDtMs));
     this.elapsedMs += dtMs;
     if (wallClockMinutes !== undefined) {
@@ -1832,7 +2012,7 @@ export class CthulhuEngine {
         this.displayContrast = 0;
       }
       this.clearJustPressed();
-      this.render();
+      if (shouldRender) this.render();
       return;
     }
 
@@ -1850,7 +2030,7 @@ export class CthulhuEngine {
         this.persistRequested = true;
       }
       this.clearJustPressed();
-      this.render();
+      if (shouldRender) this.render();
       return;
     }
 
@@ -1872,7 +2052,7 @@ export class CthulhuEngine {
         this.persistRequested = true;
       }
       this.clearJustPressed();
-      this.render();
+      if (shouldRender) this.render();
       return;
     }
 
@@ -1913,8 +2093,7 @@ export class CthulhuEngine {
         this.audio.playSound(SoundId.TOUCH_TAP);
         this.advanceIntroSlide();
       }
-      this.clearJustPressed();
-      this.render();
+      this.finishTickStep(dtMs, shouldRender);
       return;
     }
 
@@ -1925,8 +2104,7 @@ export class CthulhuEngine {
       if (this.justPressed[ButtonId.B] || this.justPressed[ButtonId.R]) {
         this.startNewPetFromStartScreen();
       }
-      this.clearJustPressed();
-      this.render();
+      this.finishTickStep(dtMs, shouldRender);
       return;
     }
 
@@ -1944,36 +2122,31 @@ export class CthulhuEngine {
     // Exclusive Interrupt Modes
     if (this.mode === GameMode.JUMPSCARE) {
       this.updateJumpscare(dtMs);
-      this.clearJustPressed();
-      this.render();
+      this.finishTickStep(dtMs, shouldRender);
       return;
     }
 
     if (this.mode === GameMode.EYE_TAKEOVER) {
       this.updateEyeTakeover(dtMs);
-      this.clearJustPressed();
-      this.render();
+      this.finishTickStep(dtMs, shouldRender);
       return;
     }
 
     if (this.mode === GameMode.DOOM_TOME) {
       this.updateDoomDefense(dtMs);
-      this.clearJustPressed();
-      this.render();
+      this.finishTickStep(dtMs, shouldRender);
       return;
     }
 
     if (this.mode === GameMode.GAME_OVER) {
       this.updateGameOver(dtMs);
-      this.clearJustPressed();
-      this.render();
+      this.finishTickStep(dtMs, shouldRender);
       return;
     }
 
     if (this.mode === GameMode.ASCENSION) {
       this.updateAscension(dtMs);
-      this.clearJustPressed();
-      this.render();
+      this.finishTickStep(dtMs, shouldRender);
       return;
     }
 
@@ -2012,8 +2185,7 @@ export class CthulhuEngine {
       }
     }
 
-    this.clearJustPressed();
-    this.render();
+    this.finishTickStep(dtMs, shouldRender);
   }
 
   private updateLifecycleAndNeeds(dtMs: number): void {
@@ -2092,10 +2264,10 @@ export class CthulhuEngine {
       }
 
       let sanityDrain = cfg.sanityDrainBasePerSec;
-      if (this.hunger <= 0) sanityDrain += 0.75;
-      if (this.ectoplasmCount > 0) sanityDrain += this.ectoplasmCount * 0.22;
-      if (this.blightLevel > 0) sanityDrain += this.blightLevel * 0.65;
-      if (this.isNight && !this.torchesOff) sanityDrain += 0.45; // Lights left on at bedtime!
+      if (this.hunger <= 0) sanityDrain += cfg.hungerEmptySanityDrainPerSec;
+      if (this.ectoplasmCount > 0) sanityDrain += this.ectoplasmCount * cfg.ectoSanityDrainPerSec;
+      if (this.blightLevel > 0) sanityDrain += this.blightLevel * cfg.blightSanityDrainPerSec;
+      if (this.isNight && !this.torchesOff) sanityDrain += cfg.lightsOnNightSanityDrainPerSec; // Lights left on at bedtime!
       this.sanity = Math.max(0, this.sanity - sanityDrain * dtSec);
 
       // Periodic Ectoplasm Waste & Perimeter Tentacles
@@ -4298,6 +4470,11 @@ export class CthulhuEngine {
   // MASTER FRAME RENDER DISPATCHER
   // --------------------------------------------------------------------------
   private render(): void {
+    if (this.screenState === ScreenState.OFF && this.mode !== GameMode.POWERED_OFF) {
+      this.displayContrast = 0;
+      return;
+    }
+
     this.clearBuffer(COL.BLACK);
 
     if (this.mode === GameMode.POWERED_OFF) {
