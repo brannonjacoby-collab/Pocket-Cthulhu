@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html, body {
+    margin: 0;
+    padding: 0;
+    background-color: #09080d;
+    color: #ddd9e8;
+    font-family: var(--font-sans);
+    overflow-x: hidden;
+  }
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+@keyframes coin-motor-shake {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg); }
+  10% { transform: translate3d(-11px, -7px, 0) rotate(-3.5deg); }
+  20% { transform: translate3d(12px, 6px, 0) rotate(3.2deg); }
+  30% { transform: translate3d(-13px, 5px, 0) rotate(-4deg); }
+  40% { transform: translate3d(10px, -9px, 0) rotate(2.8deg); }
+  50% { transform: translate3d(-9px, 8px, 0) rotate(-3deg); }
+  60% { transform: translate3d(13px, -5px, 0) rotate(3.6deg); }
+  70% { transform: translate3d(-10px, -6px, 0) rotate(-2.5deg); }
+  80% { transform: translate3d(8px, 9px, 0) rotate(2.2deg); }
+  90% { transform: translate3d(-7px, 4px, 0) rotate(-1.8deg); }
+  100% { transform: translate3d(0, 0, 0) rotate(0deg); }
+}
+
+.animate-coin-motor {
+  animation: coin-motor-shake 0.14s linear infinite;
+}
+
+/* 3D Puck Flip Perspective & Backface Culling */
+.puck-perspective {
+  perspective: 1400px;
+}
+
+.puck-flipper {
+  transform-style: preserve-3d;
+  transition: transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.puck-flipper-back {
+  transform: rotateY(180deg);
+}
+
+.puck-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.puck-face-back {
+  transform: rotateY(180deg);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* Concentric FDM 3D-Printed Filament Layer Striations */
+.fdm-layer-rings {
+  background-image: repeating-radial-gradient(
+    circle at 50% 50%,
+    rgba(255, 255, 255, 0.065) 0px,
+    rgba(255, 255, 255, 0.065) 1px,
+    rgba(16, 4, 34, 0.12) 1px,
+    rgba(16, 4, 34, 0.12) 2.5px,
+    transparent 2.5px,
+    transparent 4px
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-coin-motor {
+    animation: none;
+  }
+
+  .puck-flipper {
+    transition-duration: 0.01ms;
+  }
+}
+
+.oled-scanlines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0) 2px,
+    rgba(0, 0, 0, 0.28) 2px,
+    rgba(0, 0, 0, 0.28) 3px
+  ),
+  repeating-linear-gradient(
+    to right,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0) 2px,
+    rgba(0, 0, 0, 0.14) 2px,
+    rgba(0, 0, 0, 0.14) 3px
+  );
+}
